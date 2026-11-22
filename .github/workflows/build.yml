@@ -1,0 +1,53 @@
+name: Build VoiceInk
+
+on:
+  push:
+    branches: [main, 'ci/release-*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare Metal compiler
+        run: xcrun -sdk macosx metal -v || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Install whisper.xcframework
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --retry 3 --output whisper.zip \
+            https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.3/whisper-v1.8.3-xcframework.zip
+          echo 'a970006f256c8e689bc79e73f7fa7ddb8c1ed2703ad43ee48eb545b5bb6de6af  whisper.zip' | shasum -a 256 -c -
+          mkdir -p "$HOME/VoiceInk-Dependencies/whisper.cpp"
+          unzip -q whisper.zip -d "$HOME/VoiceInk-Dependencies/whisper.cpp"
+
+      - name: Build Release
+        run: |
+          xcodebuild -project VoiceInk.xcodeproj -scheme VoiceInk -configuration Release \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/build" \
+            -onlyUsePackageVersionsFromResolvedFile -skipPackagePluginValidation -skipMacroValidation \
+            -xcconfig LocalBuild.xcconfig \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_ENTITLEMENTS="$PWD/VoiceInk/VoiceInk.local.entitlements" ARCHS=arm64 build
+
+      - name: Package Release
+        run: |
+          app="$RUNNER_TEMP/build/Build/Products/Release/VoiceInk.app"
+          test -x "$app/Contents/MacOS/VoiceInk"
+          version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          codesign --verify --deep --strict "$app"
+          hdiutil create -volname "VoiceInk $version" -srcfolder "$app" -format UDZO "$RUNNER_TEMP/VoiceInk-$version-arm64.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceInk-arm64
+          path: ${{ runner.temp }}/VoiceInk-*-arm64.dmg
+          if-no-files-found: error
